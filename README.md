@@ -1,139 +1,58 @@
-# Real-time Twitch ETL Pipeline
+# Real-time Twitch Data Pipeline
 
-An end-to-end big data pipeline that ingests live Twitch data through Kafka, processes it
-with Spark on Google Cloud Dataproc, and lands it in BigQuery for machine learning and BI.
+A big data project that collects live data from Twitch (streams, users, videos, clips and top games), cleans it, and stores it in Google BigQuery so it can be used for dashboards and machine learning.
 
-The project runs **two parallel paths** over the same schema — a streaming path for live
-data and a batch path for historical CSVs — so both converge on the same BigQuery tables.
+## What it does
 
-## Architecture
+1. **Collect:** A Python script calls the Twitch API and sends the data to Kafka (Confluent Cloud).
+2. **Clean:** Apache Spark reads the data, fixes data types, removes duplicates and empty values, and tidies up text fields.
+3. **Store:** The clean data is saved to BigQuery in six tables: `streams`, `stream_tags`, `users`, `videos`, `clips`, `top_games`.
+4. **Use:** The data feeds a Looker dashboard and machine learning models in Vertex AI.
+
+The project handles data in two ways:
+- **Live (streaming):** new Twitch data is processed as it arrives.
+- **Historical (batch):** about 1.3 GB of older CSV files are processed in one go.
+
+Both end up in the same BigQuery tables.
+
+## How it works
 
 ```mermaid
 flowchart LR
-    subgraph S["Streaming"]
-        API[Twitch Helix API] --> CR[Cloud Run<br/>producer]
-        CR --> K[Kafka<br/>Confluent Cloud]
-        K --> SS[Spark Structured<br/>Streaming]
-    end
-
-    subgraph H["Historical"]
-        CSV[Raw CSVs] --> GCS[Cloud Storage]
-        GCS --> DP[Dataproc Serverless<br/>batch job]
-    end
-
-    SS --> BQ[(BigQuery<br/>TwitchAnalytics)]
-    DP --> BQ
-    BQ --> V[Vertex AI<br/>ML]
-    BQ --> L[Looker<br/>BI dashboard]
+    A[Twitch API] --> B[Kafka]
+    B --> C[Spark Streaming]
+    D[Historical CSVs] --> E[Spark Batch]
+    C --> F[(BigQuery)]
+    E --> F
+    F --> G[Looker Dashboard]
+    F --> H[Vertex AI ML]
 ```
 
-In the streaming path Spark runs on a Dataproc cluster; the historical path uses Dataproc
-Serverless. Delta Lake tables are also written to GCS as an intermediate layer.
+## Tech stack
 
-## Pipeline stages
+Python · Apache Kafka (Confluent Cloud) · Apache Spark · Google Cloud (Dataproc, Cloud Run, Cloud Storage, BigQuery, Vertex AI, Secret Manager) · Delta Lake · Looker
 
-**1. Ingest** — [jobs/producer.py](jobs/producer.py) authenticates against the Twitch Helix
-API with client credentials and publishes five topics to Confluent Cloud: `stream`, `user`,
-`video`, `clip`, and `top_game`. Streams are fetched first, then the user and game IDs they
-reference drive the follow-up calls.
+## Project structure
 
-**2. Process** — Spark reads each topic, parses the JSON against a declared schema
-([jobs/schemas.py](jobs/schemas.py)), and applies the per-entity cleaning in
-[Preprocessing/](Preprocessing/): type casting, whitespace trimming, title normalization,
-language-code expansion, deduplication, and null filtering. Stream tags are exploded into a
-separate `stream_tags` table.
+| Folder | What's inside |
+| --- | --- |
+| `jobs/` | Data collector, Spark streaming and batch jobs |
+| `Preprocessing/` | Cleaning code for each data type |
+| `notebooks/` | Data exploration and machine learning notebooks |
 
-**3. Load** — [jobs/writes.py](jobs/writes.py) provides four sinks:
+## How to run
 
-| Function | Target | Mode |
-|---|---|---|
-| `write_to_bq_stream` | BigQuery | append, 15s trigger |
-| `write_to_gcs_stream` | GCS Delta | append, 5s trigger |
-| `write_to_bq_batch` | BigQuery | overwrite |
-| `write_to_gcs_batch` | GCS Parquet | overwrite |
+1. Install Python 3.10+ and Java 11+.
+2. Install the libraries: `pip install -r requirements.txt`
+3. Create a `.env` file with your Twitch and Confluent keys (never upload this file).
+4. Start the data collector: `python jobs/producer.py`
+5. Submit the Spark jobs to Google Cloud Dataproc.
 
-Six tables are produced either way: `streams`, `stream_tags`, `users`, `videos`, `clips`,
-`top_games`.
+## My contributions
 
-## Repository layout
+- [Write the parts YOU built, e.g. "Built the Spark cleaning step for streams and users"]
+- [e.g. "Created the Looker dashboard"]
 
-```
-jobs/
-  producer.py           Twitch API -> Kafka
-  spark_stream_bq.py    Kafka -> BigQuery  (streaming)
-  spark_stream_gcs.py   Kafka -> GCS Delta (streaming)
-  spark_job_static.py   GCS CSV -> GCS + BigQuery (batch)
-  schemas.py            Spark schemas for the five topics
-  writes.py             Sink functions
-  Dockerfile            Dataproc Serverless runtime image
-Preprocessing/          Per-entity cleaning (streams, users, videos, clips, top_games)
-notebooks/
-  Twitch_EDA.ipynb      Exploratory analysis
-  ML_Notebook_MLSpark.ipynb   Spark MLlib modeling
-```
+## Team
 
-## Setup
-
-Requires Python 3.10+, Java 11+ (for Spark), and a GCP project with BigQuery, GCS,
-Dataproc, and Secret Manager enabled.
-
-```bash
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-```
-
-Create a `.env` in the project root for the **producer** (it is gitignored — never commit it):
-
-```
-TWITCH_CLIENT_ID=
-TWITCH_CLIENT_SECRET=
-CONFLUENT_BOOTSTRAP_SERVERS=
-CONFLUENT_API_KEY=
-CONFLUENT_API_SECRET=
-```
-
-The **Spark jobs** do not read `.env`. They pull `CONFLUENT_BOOTSTRAP_SERVERS`,
-`CONFLUENT_API_KEY`, and `CONFLUENT_API_SECRET` from GCP Secret Manager at runtime, so those
-three secrets must exist in the project before submitting a job.
-
-## Running
-
-Producer (locally or on Cloud Run):
-
-```bash
-python jobs/producer.py
-```
-
-Streaming job on Dataproc:
-
-```bash
-gcloud dataproc jobs submit pyspark jobs/spark_stream_bq.py \
-  --cluster=<cluster> --region=<region> \
-  --py-files=jobs/schemas.py,jobs/writes.py
-```
-
-Batch job over the historical CSVs:
-
-```bash
-gcloud dataproc batches submit pyspark jobs/spark_job_static.py \
-  --region=<region> --deps-bucket=gs://twitch-big-data
-```
-
-## A note on the data
-
-`historical_data/` is excluded from this repository. The raw CSVs total roughly 1.3 GB and
-`clips.csv` alone is 754 MB, well past GitHub's 100 MB per-file limit. The batch job reads
-them from `gs://twitch-big-data/Raw_data/` rather than from disk, and a fresh set can be
-regenerated at any time by running the producer against the Twitch API.
-
-## Configuration
-
-Project and bucket names are currently hardcoded:
-
-- GCP project — `twitch-data-493815`
-- BigQuery dataset — `TwitchAnalytics`
-- GCS bucket — `gs://twitch-big-data`
-
-Change these in [jobs/writes.py](jobs/writes.py) and [jobs/spark_job_static.py](jobs/spark_job_static.py)
-to point at your own infrastructure.
+Built together with [OmarAInajmi](https://github.com/OmarAInajmi).
