@@ -47,12 +47,3 @@ Python · Apache Kafka (Confluent Cloud) · Apache Spark · Google Cloud (Datapr
 3. Create a `.env` file with your Twitch and Confluent keys (never upload this file).
 4. Start the data collector: `python jobs/producer.py`
 5. Submit the Spark jobs to Google Cloud Dataproc.
-
-## My contributions
-
-- [Write the parts YOU built, e.g. "Built the Spark cleaning step for streams and users"]
-- [e.g. "Created the Looker dashboard"]
-
-## Team
-
-Built together with [OmarAInajmi](https://github.com/OmarAInajmi).
